@@ -18,7 +18,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { Config, type HomecomingConfig } from './config.ts'
-import { createOccupancyReader, type OccupancyReader } from './mijia.ts'
+import { createFastReader, type OccupancyReader } from './mijia.ts'
 import { pickGreeting, periodOf } from './lines.ts'
 import { HomecomingState, defaultStatePath, inWindow, localDateKey } from './state.ts'
 import { Greeter } from './tts.ts'
@@ -51,6 +51,14 @@ export interface ApplyHandle {
   tick(now?: Date): Promise<{ greeted: boolean; line: string | null }>
 }
 
+/** 下一次轮询该等多久（秒）。
+ *  只有「时间窗内 + 今天还没打过招呼」才值得快扫；其余时间慢扫，别整晚去问米家云端。 */
+export function nextDelaySec(config: HomecomingConfig, now: Date, greetedToday: boolean): number {
+  if (!config.enabled) return Math.max(1, config.idleTickSec)
+  const waiting = inWindow(config.windowStart, config.windowEnd, now) && !greetedToday
+  return Math.max(1, waiting ? config.tickSec : config.idleTickSec)
+}
+
 export function apply(
   ctx: Context,
   config: HomecomingConfig,
@@ -61,11 +69,13 @@ export function apply(
   const state = new HomecomingState(deps.statePath ?? defaultStatePath(), (message) => log.warn(message))
   const reader =
     deps.reader ??
-    createOccupancyReader({
+    createFastReader({
       cli: config.mijiaCli,
+      pythonPath: config.pythonPath,
       authPath: config.authPath,
       prop: config.occupancyProp,
       timeoutMs: config.readTimeoutMs,
+      log,
     })
   const greeter =
     deps.greeter ??
@@ -190,24 +200,51 @@ export function apply(
     }),
   )
 
-  // 首次立刻读一次：dsh 常在晚上重启，重启后不能等满一分钟才知道人在不在家
-  if (deps.autoStart !== false) {
-    tickOnce().catch(() => {})
-    const timer = setInterval(() => {
-      tickOnce().catch((error: unknown) => {
-        log.warn('轮询出错：%s', error instanceof Error ? error.message : String(error))
-      })
-    }, Math.max(15, config.tickSec) * 1000)
+  // 主循环：自己排下一次，而不是固定节拍。
+  // 时间窗内几秒一扫（推门就开口），窗口外几十秒一扫（白天没必要耗米家云端）。
+  let stopped = false
+  let timer: NodeJS.Timeout | undefined
+
+  function nextDelayMs(): number {
+    const now = clock()
+    return nextDelaySec(config, now, state.greetedToday(now)) * 1000
+  }
+
+  function schedule(): void {
+    if (stopped) return
+    timer = setTimeout(() => {
+      tickOnce()
+        .catch((error: unknown) => {
+          log.warn('轮询出错：%s', error instanceof Error ? error.message : String(error))
+        })
+        .finally(() => {
+          schedule()
+        })
+    }, nextDelayMs())
     timer.unref?.()
   }
 
+  // 首次立刻读一次：dsh 常在晚上重启，重启后不能等满一分钟才知道人在不在家
+  if (deps.autoStart !== false) {
+    tickOnce().catch(() => {})
+    schedule()
+  }
+
+  // dsh 重载/退出时把常驻读取进程收掉，别留孤儿进程
+  ctx.effect(() => () => {
+    stopped = true
+    if (timer) clearTimeout(timer)
+    reader.dispose?.()
+  })
+
   log.info(
-    'keeper-homecoming 就绪：窗口=%s–%s 信号=%s.%s 间隔=%ds 出声=Mac 喇叭(%s) 音量=%d 今天已打过=%s',
+    'keeper-homecoming 就绪：窗口=%s–%s 信号=%s.%s 快扫=%ds 空闲=%ds 出声=Mac 喇叭(%s) 音量=%d 今天已打过=%s',
     config.windowStart,
     config.windowEnd,
     config.occupancyDid,
     config.occupancyProp,
     config.tickSec,
+    config.idleTickSec,
     config.ttsBaseUrl,
     config.volume,
     String(state.greetedToday(clock())),

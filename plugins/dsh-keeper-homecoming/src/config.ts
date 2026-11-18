@@ -22,8 +22,10 @@ export interface HomecomingConfig {
   /** 「无人→有人」要算作回家，之前必须无人满这么多分钟（分钟）。
    *  人在传感器只覆盖局部区域，人在屋里走动也会短暂报无人，这个门槛挡住那种假进屋。 */
   minAbsentMinutes: number
-  /** mijiaAPI CLI 路径 */
+  /** mijiaAPI CLI 路径（常驻读取进程出错时的退路） */
   mijiaCli: string
+  /** 装了 mijiaAPI 的 Python 解释器（常驻读取进程） */
+  pythonPath: string
   /** 米家认证文件 */
   authPath: string
   /** 读设备超时（毫秒），米家云偶发慢，超了本轮跳过 */
@@ -34,8 +36,10 @@ export interface HomecomingConfig {
   speed: number
   /** 采样增益 0–100（不动系统音量） */
   volume: number
-  /** 主循环间隔（秒） */
+  /** 快扫间隔（秒）：时间窗内、且当天还没打过招呼时用 */
   tickSec: number
+  /** 其余时间的轮询间隔（秒）；白天和「今天已经打过招呼」之后都用它 */
+  idleTickSec: number
 }
 
 export const Config = Schema.object({
@@ -49,8 +53,11 @@ export const Config = Schema.object({
     .description('无人满多少分钟才算「出门回来」（挡人在屋里走动的假进屋）')
     .default(20),
   mijiaCli: Schema.string()
-    .description('mijiaAPI CLI 路径')
+    .description('mijiaAPI CLI 路径（退路）')
     .default('/Users/weiekko/.local/share/mijia-api/venv/bin/mijiaAPI'),
+  pythonPath: Schema.string()
+    .description('装了 mijiaAPI 的 Python（常驻读取进程）')
+    .default('/Users/weiekko/.local/share/mijia-api/venv/bin/python'),
   authPath: Schema.string()
     .description('米家认证文件')
     .default('/Users/weiekko/.config/mijia-api/auth.json'),
@@ -58,5 +65,6 @@ export const Config = Schema.object({
   ttsBaseUrl: Schema.string().description('keeper-tts 地址').default('http://127.0.0.1:18100'),
   speed: Schema.number().description('语速 0.5–2.0').default(0.95),
   volume: Schema.number().description('音量 0–100（采样增益）').default(45),
-  tickSec: Schema.number().description('主循环间隔秒').default(60),
+  tickSec: Schema.number().description('快扫间隔秒（等到回家的这段时间）').default(5),
+  idleTickSec: Schema.number().description('其余时间轮询间隔秒').default(60),
 }) as Schema<HomecomingConfig>

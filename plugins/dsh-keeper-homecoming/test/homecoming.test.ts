@@ -10,10 +10,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply, type ApplyHandle } from '../src/index.ts'
+import { apply, nextDelaySec, type ApplyHandle } from '../src/index.ts'
 import type { HomecomingConfig } from '../src/config.ts'
 import { inWindow, localDateKey } from '../src/state.ts'
 import { pickGreeting } from '../src/lines.ts'
+import { toOccupied } from '../src/daemon.ts'
 
 function makeConfig(overrides: Partial<HomecomingConfig> = {}): HomecomingConfig {
   return {
@@ -25,26 +26,33 @@ function makeConfig(overrides: Partial<HomecomingConfig> = {}): HomecomingConfig
     silenceMinutes: 360,
     minAbsentMinutes: 20,
     mijiaCli: '/nonexistent',
+    pythonPath: '/nonexistent',
     authPath: '/nonexistent',
     readTimeoutMs: 1000,
     ttsBaseUrl: 'http://127.0.0.1:18100',
     speed: 0.95,
     volume: 45,
-    tickSec: 60,
+    tickSec: 5,
+    idleTickSec: 60,
     ...overrides,
   }
 }
 
-/** 极简 ctx：只给插件用到的 logger 与 tools.register。 */
+/** 极简 ctx：只给插件用到的 logger、tools.register 与 effect。 */
 function makeCtx() {
   const logs: string[] = []
+  const disposers: (() => void)[] = []
   const record = (fmt: string, ...args: unknown[]): void => {
     logs.push([fmt, ...args].map((v) => String(v)).join(' '))
   }
   return {
     logs,
+    disposers,
     logger: () => ({ info: record, warn: record, debug: record, error: record }),
     tools: { register: () => {} },
+    effect: (fn: () => () => void) => {
+      disposers.push(fn())
+    },
   }
 }
 
@@ -246,6 +254,38 @@ describe('回家判定', () => {
     again.next(true)
     expect((await again.handle.tick()).greeted).toBe(false)
     expect(again.said).toHaveLength(0)
+  })
+})
+
+describe('轮询节奏', () => {
+  it('窗口内没打过招呼：快扫 5 秒', () => {
+    expect(nextDelaySec(makeConfig(), atTime(19, 0), false)).toBe(5)
+  })
+
+  it('今天已经打过招呼：退回 60 秒，不再整晚高频问云端', () => {
+    expect(nextDelaySec(makeConfig(), atTime(19, 30), true)).toBe(60)
+  })
+
+  it('窗口外（白天）：60 秒', () => {
+    expect(nextDelaySec(makeConfig(), atTime(11, 0), false)).toBe(60)
+  })
+
+  it('关掉开关：60 秒，且不会因为窗口被拉快', () => {
+    expect(nextDelaySec(makeConfig({ enabled: false }), atTime(19, 0), false)).toBe(60)
+  })
+})
+
+describe('属性值归一', () => {
+  it('米家的 1/0、true/false、"1"/"0" 都认得，怪值当没读到', () => {
+    expect(toOccupied(1)).toBe(true)
+    expect(toOccupied(0)).toBe(false)
+    expect(toOccupied(true)).toBe(true)
+    expect(toOccupied(false)).toBe(false)
+    expect(toOccupied('1')).toBe(true)
+    expect(toOccupied('off')).toBe(false)
+    expect(toOccupied(null)).toBeNull()
+    expect(toOccupied(2)).toBeNull()
+    expect(toOccupied('unknown')).toBeNull()
   })
 })
 
