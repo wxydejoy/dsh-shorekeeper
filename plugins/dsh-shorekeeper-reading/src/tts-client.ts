@@ -65,7 +65,10 @@ export class TtsClient {
     input: string,
     options: { speed?: number; signal?: AbortSignal; volume?: number } = {},
   ): Promise<void> {
-    const body: Record<string, unknown> = { input, play: true }
+    // verify:true —— 服务端先合成完整段、量一下时长是否合理，合格才出声。
+    // 模型偶尔卡进重复循环（实测 36 字吐出 32.8 秒），而流式是边生成边播的：
+    // 等长度守卫发现不对，二三十秒重复音早就进了喇叭。听书按段串行送，不赶这一两秒。
+    const body: Record<string, unknown> = { input, play: true, verify: true }
     if (options.speed !== undefined) body.speed = options.speed
     if (options.volume !== undefined) body.volume = options.volume
     const init: RequestInit = {
