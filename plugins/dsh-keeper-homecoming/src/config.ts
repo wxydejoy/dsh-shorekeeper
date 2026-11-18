@@ -19,6 +19,9 @@ export interface HomecomingConfig {
   occupancyProp: string
   /** 同一天内两次问候的最小间隔（分钟）；24 小时制窗口内一天最多一次，这个值兜住跨天边界 */
   silenceMinutes: number
+  /** 「无人→有人」要算作回家，之前必须无人满这么多分钟（分钟）。
+   *  人在传感器只覆盖局部区域，人在屋里走动也会短暂报无人，这个门槛挡住那种假进屋。 */
+  minAbsentMinutes: number
   /** mijiaAPI CLI 路径 */
   mijiaCli: string
   /** 米家认证文件 */
@@ -42,6 +45,9 @@ export const Config = Schema.object({
   occupancyDid: Schema.string().description('人在传感器 did').default('blt.3.1nukn6ag0c805'),
   occupancyProp: Schema.string().description('表示有人的属性名').default('occupancy-status'),
   silenceMinutes: Schema.number().description('两次问候最小间隔（分钟）').default(360),
+  minAbsentMinutes: Schema.number()
+    .description('无人满多少分钟才算「出门回来」（挡人在屋里走动的假进屋）')
+    .default(20),
   mijiaCli: Schema.string()
     .description('mijiaAPI CLI 路径')
     .default('/Users/weiekko/.local/share/mijia-api/venv/bin/mijiaAPI'),

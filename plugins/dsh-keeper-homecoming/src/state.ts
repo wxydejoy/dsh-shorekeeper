@@ -44,6 +44,8 @@ export interface HomecomingStateFile {
   version: 1
   /** 上一次读到「有人」还是「无人」；null = 还没读过 */
   lastOccupied: boolean | null
+  /** 从什么时候开始读到的「无人」（ms）；有人时清空。用来算离开了多久 */
+  absentSince: number | null
   /** 上次真的打过招呼的日期键 */
   lastGreetDate: string | null
   /** 上次真的打过招呼的时间戳（ms） */
@@ -57,6 +59,7 @@ export interface HomecomingStateFile {
 export const DEFAULT_STATE: HomecomingStateFile = {
   version: 1,
   lastOccupied: null,
+  absentSince: null,
   lastGreetDate: null,
   lastGreetAt: null,
   lastLine: '',
@@ -80,6 +83,7 @@ export class HomecomingState {
       return {
         version: 1,
         lastOccupied: typeof raw.lastOccupied === 'boolean' ? raw.lastOccupied : null,
+        absentSince: typeof raw.absentSince === 'number' ? raw.absentSince : null,
         lastGreetDate: typeof raw.lastGreetDate === 'string' ? raw.lastGreetDate : null,
         lastGreetAt: typeof raw.lastGreetAt === 'number' ? raw.lastGreetAt : null,
         lastLine: typeof raw.lastLine === 'string' ? raw.lastLine : '',
@@ -111,6 +115,18 @@ export class HomecomingState {
   setOccupied(value: boolean): void {
     if (this.data.lastOccupied === value) return
     this.data.lastOccupied = value
+    this.persist()
+  }
+
+  /** 「无人」的起点：第一次读到无人时记下，期间不变；一旦有人就清空。 */
+  get absentSince(): number | null {
+    return this.data.absentSince
+  }
+
+  /** 记下/清空无人起点。返回是否落盘（值没变就不写）。 */
+  setAbsentSince(at: number | null): void {
+    if (this.data.absentSince === at) return
+    this.data.absentSince = at
     this.persist()
   }
 

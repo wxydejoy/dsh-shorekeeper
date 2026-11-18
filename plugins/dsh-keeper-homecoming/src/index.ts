@@ -90,9 +90,29 @@ export function apply(
     const previous = state.lastOccupied
     state.setOccupied(occupied)
 
+    if (!occupied) {
+      // 记下「从什么时候开始没人」。人在传感器只盯局部区域，人在屋里走动也会短暂报无人，
+      // 所以不能一读到无人就当出门了——要累计够 minAbsentMinutes 才算真的出去过。
+      if (state.absentSince === null) state.setAbsentSince(now.getTime())
+      return { greeted: false, line: null }
+    }
+
+    // 有人：取出无人起点并清掉（下一次离开重新计时）
+    const absentSince = state.absentSince
+    if (absentSince !== null) state.setAbsentSince(null)
+
     // 只有明确的「无人 → 有人」才算回家。
     // previous === null（进程刚起、还没读过）不触发：那时人已经在家了，不需要再招呼。
-    if (previous !== false || occupied !== true) return { greeted: false, line: null }
+    if (previous !== false) return { greeted: false, line: null }
+
+    // 离开不足 minAbsentMinutes：多半只是从书房走到厨房，不算回家
+    if (absentSince === null) return { greeted: false, line: null }
+    const absentMinutes = (now.getTime() - absentSince) / 60_000
+    const required = Math.max(0, config.minAbsentMinutes)
+    if (absentMinutes < required) {
+      log.debug('离开只有 %.0f 分钟（< %d），不算回家', absentMinutes, required)
+      return { greeted: false, line: null }
+    }
 
     if (!inWindow(config.windowStart, config.windowEnd, now)) return { greeted: false, line: null }
     if (state.greetedToday(now)) return { greeted: false, line: null }
