@@ -45,7 +45,8 @@
 
 ## 已闭环事故（要点）
 - **提醒去重必须落盘**：keeper-watch 的「同一件事一天一次」原来只存内存，dsh 一天重启六次就发了六条一样的 PM2.5（2026-11-16）。现落 `~/.dsh/keeper-watch-state.json`。判据：**journal 的 `out` 是发送前写的，不代表送达**；`outbox.json` 里 attempts≥8 = parked 永不再试，要手动 drop。
-- k20 语音接不着 = 会话钉在 431 的 scnet；已钉火山，14.4s 真回复。链路：麦→VAD→app→/v1/companion/chat→书桌会话→字幕+TTS。遗留：休眠 wx-pro-11382a15e 仍钉 scnet；k20 reasoningEffort 未钉可再压延迟。
+- k20 语音接不着 = 会话钉在 431 的 scnet；已钉火山，14.4s 真回复。链路：麦→VAD→app→/v1/companion/chat→书桌会话→**字幕**。**网关是 `play_only:true` 直连 keeper-tts → 她的话由 Mac 喇叭出声，k20 只出字幕**（`audio=0`/`audio_id=null` 是正常现象）；k20 响不响取决于 Mac 音量，但它也永远不会被自己声音打断（Mac 声到 k20 麦克风仅 rms 0.008；设备本机播放则是 0.25–0.50）。遗留：休眠 wx-pro-11382a15e 仍钉 scnet。
+- k20 拾音门 `MicGate`（2026-11-18 定案）：说话门 = 底噪×10 夹 **[0.022, 0.040]**，插话门 = 底噪×30 夹 [0.110, 0.200]。依据是自播自收实测的**唤醒下限 rms≈0.032**（gain 0.125 能唤醒、0.0625 不行）——门高于它就「能喊醒、接着说接不住」。测法见 `docs`/当日日志：Mac 喇叭到 k20 只有 0.0076 够不着，必须设备自播（系统播放器不稳，用 app_process + AudioTrack 旧构造器，Builder/USAGE_MEDIA 在 app_process 下播得出来但麦克风收不到）。
 - keeper-tts 502 / 崩豆子 / 哑火 = PortAudio 流泄漏：callback 空缓冲静音不杀流、start_stream 先关旧流、失败退避重试；句柄失效时 kickstart `cn.weiekko.companion-tts`。诊断口 /reading-panel/status。
 - 朗读音量 = 采样增益（volume/100），与系统音量解耦。系统默认输出被 NoMachine 劫持时用 `SwitchAudioSource -t output -s "Mac mini扬声器"`。
 - 市场 dshmarket 已设 config.allowRestart:false。
