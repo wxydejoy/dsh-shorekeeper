@@ -1,0 +1,25 @@
+{
+  "name": "dsh-keeper-homecoming",
+  "version": "0.1.0",
+  "description": "守岸人回家问候：轮询人在传感器，晚上进屋那一刻用她自己的嗓音打一句招呼，一天只说一次、每次说得不一样。",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "dsh": ">=0.2.2-rc.3 <0.3"
+  },
+  "main": "./src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.3",
+    "@deepseek-ai/schemastery": "^3.18.0",
+    "@deepseek-ai/cordis": "^4.0.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}
