@@ -229,7 +229,11 @@ export class NewsSpeaker {
 
   /** 单段合成+播放。502/网络错重试一次（PortAudio 偶发 -9986）。 */
   private async speakChunk(chunk: string, speed: number, volume: number, signal: AbortSignal): Promise<boolean> {
-    const body = JSON.stringify({ input: chunk, play: true, speed, volume })
+    // verify:true —— 服务端先合成完整段、量一下时长是否合理，合格才出声。
+    // 模型偶尔卡进重复循环（实测 36 字吐出 32.8 秒），流式是边生成边播的，
+    // 等发现时长不对时二三十秒重复音早就进喇叭了，听感就是「滋啦滋啦」。
+    // 播报不赶时间，宁可多等一两秒换整段干净。
+    const body = JSON.stringify({ input: chunk, play: true, speed, volume, verify: true })
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (signal.aborted) return false
       if (attempt > 0) {
