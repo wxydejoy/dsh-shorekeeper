@@ -1,6 +1,13 @@
 ﻿# k20 desk heartbeat. Reports "Windows is awake" plus CPU / memory / GPU
 # to the Mac gateway. No admin, no hub. CPU temperature only if WMI allows it.
 # GPU numbers come from nvidia-smi when it is on PATH.
+#
+# 地址不写死：这台机器的网卡会在有线 / 主 WiFi 之间换（有线一掉线，IP 就从
+# 10.14.14.x 变成 192.168.0.0/19），所以每一拍失败后都会重新找 Mac：
+#   1. 上次成功的地址（%APPDATA%\k20-desk\endpoint.json）
+#   2. 配置里 url 的 origin
+#   3. UDP 17891 广播 "K20-DISCOVER"，Mac 回 "K20-HERE http://<ip>:17890"
+# 找到就记住，下次直接用；再换网就再找一次。
 
 param(
   [switch]$Install,
@@ -10,12 +17,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $AppDir = Join-Path $env:LOCALAPPDATA 'k20-desk'
 $ConfigPath = Join-Path $env:APPDATA 'k20-desk\desk.json'
+$EndpointPath = Join-Path $env:APPDATA 'k20-desk\endpoint.json'
 $ScriptCopy = Join-Path $AppDir 'desk.ps1'
 $LogPath = Join-Path $AppDir 'desk.log'
 $Startup = [Environment]::GetFolderPath('Startup')
 $VbsPath = Join-Path $Startup 'k20-desk.vbs'
 $LauncherVbs = Join-Path $AppDir 'k20-desk.vbs'
 $TaskName = 'k20-desk'
+$DiscoverPort = 17891
+$DiscoverMagic = 'K20-DISCOVER'
+$DiscoverCooldownSec = 20
+
+$script:base = $null
+$script:lastDiscover = [DateTime]::MinValue
+$script:failing = $false
 
 function Write-Log([string]$Line) {
   New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
@@ -49,6 +64,82 @@ function Read-Config {
 
 function Get-Round([double]$Value) {
   return [math]::Round($Value, 1)
+}
+
+function Get-Origin([string]$Url) {
+  try {
+    $u = [Uri]$Url
+    if ($u.Port -gt 0) { return "$($u.Scheme)://$($u.Host):$($u.Port)" }
+    return "$($u.Scheme)://$($u.Host)"
+  } catch { return $null }
+}
+
+function Read-Endpoint {
+  try {
+    if (-not (Test-Path $EndpointPath)) { return $null }
+    $raw = Get-Content -Raw -Path $EndpointPath | ConvertFrom-Json
+    $base = [string]$raw.base
+    if ([string]::IsNullOrWhiteSpace($base)) { return $null }
+    return $base.Trim()
+  } catch { return $null }
+}
+
+function Write-Endpoint([string]$Base) {
+  try {
+    New-Item -ItemType Directory -Force -Path (Split-Path $EndpointPath) | Out-Null
+    @{ base = $Base; at = (Get-Date).ToString('s') } | ConvertTo-Json | Set-Content -Path $EndpointPath -Encoding utf8
+  } catch {}
+}
+
+function Invoke-Discover {
+  # 广播找 Mac。回复的源地址由 Mac 侧按「和请求同网段的那块网卡」决定，
+  # 所以 WiFi 上问到的就是 WiFi 侧地址，有线问到的就是有线侧地址。
+  $found = @()
+  $now = Get-Date
+  if (($now - $script:lastDiscover).TotalSeconds -lt $DiscoverCooldownSec) { return $found }
+  $script:lastDiscover = $now
+  $udp = $null
+  try {
+    $udp = New-Object System.Net.Sockets.UdpClient
+    $udp.EnableBroadcast = $true
+    $udp.Client.ReceiveTimeout = 700
+    $msg = [Text.Encoding]::ASCII.GetBytes($DiscoverMagic)
+    $targets = New-Object System.Collections.ArrayList
+    [void]$targets.Add('255.255.255.255')
+    foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+      if ($ni.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+      foreach ($ua in $ni.GetIPProperties().UnicastAddresses) {
+        if ($ua.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
+        $mask = $ua.IPv4Mask
+        if ($null -eq $mask) { continue }
+        $ipb = $ua.Address.GetAddressBytes()
+        $mb = $mask.GetAddressBytes()
+        if ($ipb.Length -ne 4 -or $mb.Length -ne 4) { continue }
+        $bb = New-Object 'byte[]' 4
+        for ($i = 0; $i -lt 4; $i++) { $bb[$i] = [byte]([int]$ipb[$i] -bor (255 - [int]$mb[$i])) }
+        [void]$targets.Add((New-Object System.Net.IPAddress -ArgumentList (,$bb)).ToString())
+      }
+    }
+    foreach ($target in ($targets | Select-Object -Unique)) {
+      try {
+        $ep = New-Object System.Net.IPEndPoint -ArgumentList ([System.Net.IPAddress]::Parse($target)), $DiscoverPort
+        $udp.Send($msg, $msg.Length, $ep) | Out-Null
+      } catch {}
+    }
+    $deadline = (Get-Date).AddMilliseconds(1500)
+    while ((Get-Date) -lt $deadline) {
+      try {
+        $from = New-Object System.Net.IPEndPoint -ArgumentList ([System.Net.IPAddress]::Any), 0
+        $data = $udp.Receive([ref]$from)
+        $text = [Text.Encoding]::ASCII.GetString($data)
+        if ($text -match '^K20-HERE\s+(\S+)$') { $found += $Matches[1].TrimEnd('/') }
+      } catch { break }
+    }
+  } catch {
+  } finally {
+    if ($udp) { try { $udp.Close() } catch {} }
+  }
+  return $found
 }
 
 function Get-DeskSample {
@@ -104,7 +195,7 @@ function Get-DeskSample {
   return $sample
 }
 
-function Send-Beat([hashtable]$Config, [bool]$Online) {
+function Send-BeatTo([string]$Base, [hashtable]$Config, [bool]$Online) {
   $body = @{ online = $Online }
   if ($Online) {
     $sample = Get-DeskSample
@@ -114,7 +205,31 @@ function Send-Beat([hashtable]$Config, [bool]$Online) {
   }
   $json = $body | ConvertTo-Json -Compress -Depth 4
   $headers = @{ Authorization = "Bearer $($Config.token)" }
-  Invoke-RestMethod -Method Post -Uri $Config.url -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $json -TimeoutSec 5 | Out-Null
+  Invoke-RestMethod -Method Post -Uri "$Base/v1/desk" -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $json -TimeoutSec 3 | Out-Null
+}
+
+function Resolve-Base([hashtable]$Config) {
+  $candidates = New-Object System.Collections.ArrayList
+  $cached = Read-Endpoint
+  if ($cached) { [void]$candidates.Add($cached) }
+  $origin = Get-Origin $Config.url
+  if ($origin) { [void]$candidates.Add($origin) }
+  foreach ($found in @(Invoke-Discover)) { [void]$candidates.Add($found) }
+  foreach ($base in ($candidates | Select-Object -Unique)) {
+    try {
+      Send-BeatTo $base $Config $true
+      Write-Endpoint $base
+      Write-Log "endpoint -> $base"
+      return $base
+    } catch {
+      continue
+    }
+  }
+  return $null
+}
+
+function Set-TraySafely([bool]$Ok) {
+  try { Set-Tray $Ok } catch {}
 }
 
 function Write-LauncherVbs([string]$Path) {
@@ -155,10 +270,19 @@ if ($Install) {
     return
   }
   New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
-  Copy-Item -Path $PSCommandPath -Destination $ScriptCopy -Force
+  if ($PSCommandPath -ne $ScriptCopy) {
+    Copy-Item -Path $PSCommandPath -Destination $ScriptCopy -Force
+  }
   Write-LauncherVbs $LauncherVbs
   # 启动文件夹副本留给手工双击；真正自启走计划任务，SSH 部署也能立刻拉起且不被 sshd 杀掉。
   Write-LauncherVbs $VbsPath
+  # 覆盖脚本后必须换掉旧实例，否则跑的还是内存里的老代码。
+  try {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+      Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*k20-desk\desk.ps1*' } |
+      ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  } catch {}
+  Start-Sleep -Milliseconds 600
   Install-DeskTask
   Start-ScheduledTask -TaskName $TaskName
   Write-Log 'installed'
@@ -178,32 +302,56 @@ $icon.Text = 'k20 desk'
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $exit = $menu.Items.Add('退出')
 $exit.Add_Click({
-  try { Send-Beat $cfg $false } catch {}
+  try {
+    if ($script:base) { Send-BeatTo $script:base $cfg $false }
+  } catch {}
   $icon.Visible = $false
   [System.Windows.Forms.Application]::Exit()
 })
 $icon.ContextMenuStrip = $menu
 
-$lastOk = $false
+$script:lastOk = $false
 function Set-Tray([bool]$Ok) {
   if ($Ok -eq $script:lastOk -and $icon.Text -ne 'k20 desk') { return }
   $script:lastOk = $Ok
   $icon.Text = $(if ($Ok) { 'k20 屏：在线' } else { 'k20 屏：上报失败' })
 }
 
+function Send-Beat([bool]$Online) {
+  if (-not $script:base) {
+    $script:base = Resolve-Base $cfg
+    if (-not $script:base) { throw '找不到 Mac（UDP 发现没有应答）' }
+  }
+  try {
+    Send-BeatTo $script:base $cfg $Online
+  } catch {
+    # 地址失效（换网卡 / Mac 换网段）：清掉，下一拍重新发现。
+    $script:base = $null
+    throw
+  }
+}
+
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = $cfg.interval * 1000
 $timer.Add_Tick({
   try {
-    Send-Beat $cfg $true
-    Set-Tray $true
+    Send-Beat $true
+    Set-TraySafely $true
+    if ($script:failing) { $script:failing = $false; Write-Log 'beat recovered' }
   } catch {
-    Set-Tray $false
-    Write-Log "beat failed: $($_.Exception.Message)"
+    Set-TraySafely $false
+    if (-not $script:failing) { $script:failing = $true; Write-Log "beat failed: $($_.Exception.Message)" }
   }
 })
 $timer.Start()
-try { Send-Beat $cfg $true; Set-Tray $true } catch { Set-Tray $false; Write-Log "beat failed: $($_.Exception.Message)" }
+try {
+  Send-Beat $true
+  Set-TraySafely $true
+} catch {
+  Set-TraySafely $false
+  $script:failing = $true
+  Write-Log "beat failed: $($_.Exception.Message)"
+}
 
 # Sleep = 4, wake = 7. A failed subscription still relies on the 20s timeout.
 try {
@@ -212,9 +360,9 @@ try {
   $watcher.Add_EventArrived({
     $kind = $_.NewEvent.Properties['EventType'].Value
     if ($kind -eq 4) {
-      try { Send-Beat $cfg $false } catch { Write-Log "sleep beat failed: $($_.Exception.Message)" }
+      try { Send-Beat $false } catch { Write-Log "sleep beat failed: $($_.Exception.Message)" }
     } elseif ($kind -eq 7) {
-      try { Send-Beat $cfg $true; Set-Tray $true } catch { Set-Tray $false }
+      try { Send-Beat $true; Set-TraySafely $true } catch { Set-TraySafely $false }
     }
   })
   $watcher.Start()
@@ -223,6 +371,8 @@ try {
 }
 
 [System.Windows.Forms.Application]::Add_ApplicationExit({
-  try { Send-Beat $cfg $false } catch {}
+  try {
+    if ($script:base) { Send-BeatTo $script:base $cfg $false }
+  } catch {}
 })
 [System.Windows.Forms.Application]::Run()
