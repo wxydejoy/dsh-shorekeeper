@@ -44,7 +44,7 @@ iwr -useb http://<Mac的地址>:17890/k20/desk.ps1 -OutFile "$d\desk.ps1"
 powershell -NoProfile -ExecutionPolicy Bypass -File .\desk.ps1 -Install
 ```
 
-会做三件事：把脚本拷到 `%LOCALAPPDATA%\k20-desk\`、注册计划任务 `k20-desk`（登录时 Interactive 拉起，SSH 里 `Start-ScheduledTask` 也能活过会话）、并立刻启动一次。启动文件夹里还会留一份 `k20-desk.vbs` 备用。
+会做三件事：把脚本拷到 `%LOCALAPPDATA%\k20-desk\`、注册计划任务 `k20-desk`（登录时 Interactive 拉起，SSH 里 `Start-ScheduledTask` 也能活过会话）、并立刻启动一次。自启只走计划任务这一条路，早期版本留在启动文件夹里的 `k20-desk.vbs` 会被删掉——那个文件登录时也会被执行，会和计划任务各拉起一个实例（每 5 秒发两拍、托盘两个图标）。脚本内部还有单实例锁 `Local\k20-desk-heartbeat`，重复启动的实例直接退出。
 
 托盘文字是「k20 屏：在线」或「k20 屏：上报失败」，菜单只有「退出」。
 

@@ -240,6 +240,16 @@ sh.Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -F
   Set-Content -Path $Path -Value $vbs -Encoding ascii
 }
 
+function Wait-ExistingExit([int]$TimeoutMs = 8000) {
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+    $alive = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+      Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*k20-desk\desk.ps1*' })
+    if ($alive.Count -eq 0) { return }
+    Start-Sleep -Milliseconds 250
+  }
+}
+
 function Install-DeskTask {
   $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//nologo `"$LauncherVbs`""
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
@@ -274,15 +284,15 @@ if ($Install) {
     Copy-Item -Path $PSCommandPath -Destination $ScriptCopy -Force
   }
   Write-LauncherVbs $LauncherVbs
-  # 启动文件夹副本留给手工双击；真正自启走计划任务，SSH 部署也能立刻拉起且不被 sshd 杀掉。
-  Write-LauncherVbs $VbsPath
+  # 自启只走计划任务这一条路。启动文件夹里的 vbs 是早期版本留下的，登录时它
+  # 会和计划任务各拉起一个实例（每 5 秒发两拍、托盘两个图标），必须清掉。
+  if (Test-Path $VbsPath) { Remove-Item $VbsPath -Force -ErrorAction SilentlyContinue }
   # 覆盖脚本后必须换掉旧实例，否则跑的还是内存里的老代码。
-  try {
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
-      Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*k20-desk\desk.ps1*' } |
-      ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-  } catch {}
-  Start-Sleep -Milliseconds 600
+  Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*k20-desk\desk.ps1*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  # 等旧实例真的退干净再拉新的，否则它会抢着单实例锁把自己挤掉。
+  Wait-ExistingExit
   Install-DeskTask
   Start-ScheduledTask -TaskName $TaskName
   Write-Log 'installed'
@@ -292,6 +302,15 @@ if ($Install) {
 
 $cfg = Read-Config
 if ($null -eq $cfg) { exit 1 }
+
+# 单实例闸：计划任务、手工双击、旧启动项都可能各拉起一个。只让第一个跑，
+# 后来的直接退出——否则每 5 秒会发两拍，网关和托盘都会看到「两个 k20」。
+$mutex = New-Object System.Threading.Mutex($false, 'Local\k20-desk-heartbeat')
+try {
+  if (-not $mutex.WaitOne(0)) { exit 0 }
+} catch [System.Threading.AbandonedMutexException] {
+  # 上一个实例是被强杀的，锁已经落到我们手里，继续。
+}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
